@@ -1,25 +1,81 @@
 # 🧠 Multi-Agent Research System
 
-A sophisticated **AI-powered research agent** that automates the process of researching, analyzing, and generating comprehensive reports. Built with **LangGraph**, **LangChain**, and **Streamlit**.
+A **multi-agent AI research pipeline** that automates web research, content extraction, report generation, and quality-controlled iteration — built with **LangGraph**, **LangChain**, and **Streamlit**.
+
+---
 
 ## 🎯 Overview
 
-The system uses a multi-agent pipeline to:
-1. **Search** the web for relevant information
-2. **Read** and extract content from URLs
-3. **Write** detailed research reports
-4. **Critique** the generated reports
-5. **Iterate** until quality threshold is met (Score ≥ 7/10)
+The system orchestrates four specialised agents through a LangGraph state machine to produce high-quality research reports on any user-supplied topic.
+
+| Step | Agent | What it does |
+|------|-------|--------------|
+| 1 | **Search** | Queries the web via the Tavily API and returns the top 5 results (titles, URLs, snippets) |
+| 2 | **Reader** | Extracts the first URL from the search results and scrapes clean text (≤ 3 000 chars) |
+| 3 | **Writer** | Combines search snippets + scraped content and calls GPT-4o-mini to generate a structured research report |
+| 4 | **Critic** | Evaluates the report on a 0–10 scale, listing strengths, weaknesses, and a verdict |
+| 5 | **Retry Loop** | If the critic scores the report **< 7** _and_ fewer than **2 retries** have occurred, the pipeline loops back to the Writer for another attempt |
 
 ### Key Features
 
-✅ **Automated Research Pipeline** - End-to-end research workflow  
-✅ **Quality Control** - Automatic critique and iteration  
-✅ **Web Integration** - Real-time information gathering via Tavily API  
-✅ **Smart Scraping** - Extracts clean, relevant content from web pages  
-✅ **GitHub Models API** - Uses Azure-hosted GitHub Models (gpt-4o-mini)  
-✅ **Retry Logic** - Ensures quality with max 2 retries  
-✅ **User-Friendly UI** - Beautiful Streamlit dashboard  
+- ✅ **Automated End-to-End Pipeline** — from topic input to polished report
+- ✅ **Quality-Gated Iteration** — conditional retry loop ensures minimum quality
+- ✅ **Real-Time Web Search** — Tavily API for up-to-date information
+- ✅ **Smart Scraping** — BeautifulSoup extracts clean body text, stripping scripts/styles/nav/footer
+- ✅ **GitHub Models API** — uses Azure-hosted `gpt-4o-mini` (free tier available)
+- ✅ **Configurable Thresholds** — easily adjust score threshold, max retries, and search count
+- ✅ **Streamlit UI** — single-page dashboard for topic input and result viewing
+
+---
+
+## 🔄 Workflow Diagram
+
+The Mermaid diagram below is the **exact graph** compiled by `build_graph()` in `graph_pipeline.py`.  
+Edges are annotated to show which are **sequential** (always taken), which are **conditional** (taken only when a condition is met), and where the **iterative retry loop** lives.
+
+```mermaid
+flowchart TD
+    START((▶ START)) -->|"entry point"| S
+
+    S["🔍 Search Node<br/><i>run_search(topic)</i>"]
+    R["📖 Reader Node<br/><i>run_reader(search)</i>"]
+    W["✍️ Writer Node<br/><i>writer_chain_fn(topic, research)</i>"]
+    C["🧪 Critic Node<br/><i>critic_chain_fn(report)</i>"]
+    INC["🔁 Increment Retry<br/><i>retry_count += 1</i>"]
+    DONE((✅ END))
+
+    S -->|"sequential edge"| R
+    R -->|"sequential edge"| W
+    W -->|"sequential edge"| C
+
+    C -- "conditional edge<br/>score < 7 AND retry_count < 2" --> INC
+    C -- "conditional edge<br/>score ≥ 7 OR retry_count ≥ 2" --> DONE
+
+    INC -->|"sequential edge<br/>(iterative loop back)"| W
+
+    style START fill:#10b981,stroke:#059669,color:#fff
+    style DONE  fill:#ef4444,stroke:#dc2626,color:#fff
+    style S     fill:#3b82f6,stroke:#2563eb,color:#fff
+    style R     fill:#8b5cf6,stroke:#7c3aed,color:#fff
+    style W     fill:#f59e0b,stroke:#d97706,color:#fff
+    style C     fill:#ec4899,stroke:#db2777,color:#fff
+    style INC   fill:#6366f1,stroke:#4f46e5,color:#fff
+```
+
+### Edge Legend
+
+| Edge Type | Meaning | Example |
+|-----------|---------|---------|
+| **Sequential** | Always taken — `add_edge(A, B)` | `search → reader → writer → critic` |
+| **Conditional** | Taken only when a predicate is satisfied — `add_conditional_edges()` | Critic → Increment Retry _or_ END |
+| **Iterative Loop** | A sequential edge that points _backward_ in the graph, creating a cycle | `increment_retry → writer` (retry loop) |
+
+> **How the retry loop works:** After the Critic scores the report, `should_retry()` checks two conditions:
+> 1. `retry_count < 2` — has the pipeline retried fewer than 2 times?
+> 2. `score < 7` — did the Critic score the report below 7?
+>
+> If **both** are true → route to `increment_retry` → loop back to `writer`.  
+> Otherwise → route to `END`.
 
 ---
 
@@ -28,62 +84,41 @@ The system uses a multi-agent pipeline to:
 ### System Components
 
 ```
-┌─────────────────────────────────────────────────────┐
-│         STREAMLIT WEB INTERFACE (app.py)            │
-│  ┌───────────────────────────────────────────────┐  │
-│  │ User Input: Research Topic                    │  │
-│  └─────────────────────┬───────────────────────┘  │
-│                        │                          │
-├────────────────────────▼──────────────────────────┤
-│       LANGGRAPH ORCHESTRATION (graph_pipeline.py) │
-│                                                  │
-│  ┌─────────────────────────────────────────────┐ │
-│  │ SEARCH NODE - Web Search via Tavily API     │ │
-│  │ • Agent: run_search() (agents.py)           │ │
-│  │ • Retrieves 5 relevant results              │ │
-│  │ • Extracts titles, URLs, snippets           │ │
-│  └─────────────────────────────────────────────┘ │
-│                        │                          │
-│  ┌─────────────────────▼─────────────────────┐   │
-│  │ READER NODE - URL Content Extraction      │   │
-│  │ • Agent: run_reader() (agents.py)         │   │
-│  │ • Scrapes best URL from search results    │   │
-│  │ • Removes scripts, styles, nav, footer    │   │
-│  │ • Returns clean text (max 3000 chars)     │   │
-│  └─────────────────────────────────────────────┘ │
-│                        │                          │
-│  ┌─────────────────────▼─────────────────────┐   │
-│  │ WRITER NODE - Report Generation           │   │
-│  │ • Agent: writer_chain_fn() (agents.py)    │   │
-│  │ • Combines search results + scraped data  │   │
-│  │ • Calls GitHub Models API (gpt-4o-mini)  │   │
-│  │ • Direct HTTP POST to Azure endpoint       │   │
-│  │ • Generates structured report             │   │
-│  └─────────────────────────────────────────────┘ │
-│                        │                          │
-│  ┌─────────────────────▼─────────────────────┐   │
-│  │ CRITIC NODE - Quality Evaluation          │   │
-│  │ • Agent: critic_chain_fn() (agents.py)    │   │
-│  │ • Evaluates report quality                │   │
-│  │ • Calls GitHub Models API (gpt-4o-mini)  │   │
-│  │ • Assigns score 0-10                      │   │
-│  │ • Provides strengths/weaknesses feedback  │   │
-│  └─────────────────────────────────────────────┘ │
-│                        │                          │
-│  ┌─────────────────────▼─────────────────────┐   │
-│  │ CONDITIONAL ROUTER - Retry Logic          │   │
-│  │ • If Score < 7 & Retry < 2: RETRY         │   │
-│  │ • Else: END PIPELINE                      │   │
-│  └─────────────────────────────────────────────┘ │
-│                                                  │
-└─────────────────────────────────────────────────┘
-                        │
-        ┌───────────────▼────────────────┐
-        │  FINAL OUTPUT (Streamlit UI)   │
-        │  • Final Report                │
-        │  • Critic Feedback             │
-        │  • Retry Attempt Counter       │
-        └────────────────────────────────┘
+┌──────────────────────────────────────────────────────┐
+│           STREAMLIT UI  (app.py)                     │
+│  ┌────────────────────────────────────────────────┐  │
+│  │ text_input  ➜  "Generate Report" button        │  │
+│  └───────────────────────┬────────────────────────┘  │
+│                          │                           │
+├──────────────────────────▼───────────────────────────┤
+│       LANGGRAPH STATE MACHINE  (graph_pipeline.py)   │
+│                                                      │
+│  ResearchState {topic, search, reader, writer,       │
+│                 critic, retry_count}                  │
+│                                                      │
+│  Nodes: search → reader → writer → critic            │
+│         ↑                              │             │
+│         └── increment_retry ◄──────────┘  (if retry) │
+│                                                      │
+├──────────────────────────────────────────────────────┤
+│       AGENTS  (agents.py)                            │
+│  ┌────────────┐ ┌──────────────┐ ┌───────────────┐  │
+│  │ run_search │ │ run_reader   │ │ writer_chain  │  │
+│  │  (Tavily)  │ │ (scrape_url) │ │   _fn (LLM)  │  │
+│  └────────────┘ └──────────────┘ └───────────────┘  │
+│                   ┌───────────────┐                  │
+│                   │ critic_chain  │                  │
+│                   │   _fn (LLM)   │                  │
+│                   └───────────────┘                  │
+├──────────────────────────────────────────────────────┤
+│       TOOLS  (tools.py)                              │
+│  @tool web_search  — Tavily API (5 results)          │
+│  @tool scrape_url  — GET + BeautifulSoup (3k chars)  │
+├──────────────────────────────────────────────────────┤
+│       EXTERNAL SERVICES                              │
+│  • Tavily Search API        (web search)             │
+│  • GitHub Models / Azure    (gpt-4o-mini inference)  │
+└──────────────────────────────────────────────────────┘
 ```
 
 ### File Structure
@@ -91,58 +126,33 @@ The system uses a multi-agent pipeline to:
 ```
 Multi-agent-research-system/
 │
-├── app.py                    # Streamlit UI entry point
-├── agents.py                 # Agent functions (search, read, write, critique)
-├── graph_pipeline.py         # LangGraph workflow orchestration
-├── tools.py                  # Web search & URL scraping tools
-├── requirements.txt          # Python dependencies
-├── .env                       # API keys (GITHUB_TOKEN, TAVILY_API_KEY)
-└── README.md                 # This file
+├── app.py                # Streamlit UI — topic input, report & feedback display
+├── graph_pipeline.py     # LangGraph state machine — nodes, edges, conditional retry
+├── agents.py             # Agent functions — search, read, write, critique + LLM call
+├── tools.py              # LangChain @tool functions — web_search, scrape_url
+├── requirements.txt      # Python dependencies
+├── .env                  # API keys (GITHUB_TOKEN, TAVILY_API_KEY)  ← git-ignored
+├── .gitignore
+└── README.md             # ← you are here
 ```
 
 ---
 
-## 🔄 Data Flow
+## 📊 State Management
 
+The entire pipeline shares a single `ResearchState` dictionary that flows through every node:
+
+```python
+class ResearchState(TypedDict, total=False):
+    topic: str          # Original research topic entered by user
+    search: str         # Tavily search results (titles + URLs + snippets)
+    reader: str         # Scraped web-page text (≤ 3 000 chars)
+    writer: str         # Generated research report
+    critic: str         # Critic feedback including Score: X/10
+    retry_count: int    # Number of writer→critic retries completed
 ```
-User Input (Topic)
-    ↓
-[SEARCH NODE]
-    ├─ Query: "Find recent and reliable info about: {topic}"
-    ├─ API: Tavily Search API
-    └─ Output: 5 results with titles, URLs, snippets
-    ↓
-[READER NODE]
-    ├─ Extract best URL from search results
-    ├─ Scrape content using BeautifulSoup
-    ├─ Clean HTML (remove scripts, styles, nav, footer)
-    └─ Output: Clean text content (max 3000 chars)
-    ↓
-[WRITER NODE]
-    ├─ Input: Topic + Search results + Scraped content
-    ├─ API: GitHub Models gpt-4o-mini
-    ├─ Generate: Structured research report with:
-    │   - Introduction
-    │   - Key Findings
-    │   - Conclusion
-    │   - Sources
-    └─ Output: Detailed research report
-    ↓
-[CRITIC NODE]
-    ├─ Input: Generated report
-    ├─ API: GitHub Models gpt-4o-mini
-    ├─ Evaluate: Quality score (0-10)
-    └─ Output: Score + Strengths + Weaknesses + Verdict
-    ↓
-[DECISION: Score < 7 & Retries < 2?]
-    ├─ YES → Increment retry counter → Back to WRITER NODE
-    └─ NO → END PIPELINE
-    ↓
-Final Output to Streamlit UI
-    ├─ Final Report
-    ├─ Critic Feedback
-    └─ Retry Count
-```
+
+Each node returns **only the keys it updates**; untouched keys carry forward automatically.
 
 ---
 
@@ -150,9 +160,11 @@ Final Output to Streamlit UI
 
 ### Prerequisites
 
-- Python 3.9+
-- GitHub Account (for GitHub Models API access)
-- Tavily API Key
+| Requirement | Notes |
+|-------------|-------|
+| Python 3.9+ | Tested on 3.10 / 3.11 |
+| GitHub Personal Access Token | For GitHub Models API (Azure endpoint) |
+| Tavily API Key | Free tier available at [tavily.com](https://tavily.com) |
 
 ### 1. Clone the Repository
 
@@ -161,7 +173,7 @@ git clone https://github.com/yourusername/Multi-agent-research-system.git
 cd Multi-agent-research-system
 ```
 
-### 2. Create Virtual Environment
+### 2. Create & Activate Virtual Environment
 
 ```bash
 python -m venv myenv
@@ -169,7 +181,7 @@ python -m venv myenv
 # Windows
 myenv\Scripts\activate
 
-# macOS/Linux
+# macOS / Linux
 source myenv/bin/activate
 ```
 
@@ -184,23 +196,14 @@ pip install -r requirements.txt
 Create a `.env` file in the project root:
 
 ```env
-# GitHub Models API (Azure endpoint)
-GITHUB_TOKEN=your_github_token_here
-
-# Tavily Search API
-TAVILY_API_KEY=your_tavily_api_key_here
+GITHUB_TOKEN=your_github_personal_access_token
+TAVILY_API_KEY=your_tavily_api_key
 ```
 
-**How to get API keys:**
-
-- **GitHub Token**: [Create personal access token](https://github.com/settings/tokens)
-  - Go to Settings → Developer settings → Personal access tokens
-  - Create token with `repo` scope
-  - Make sure GitHub Models API is enabled
-
-- **Tavily API**: [Get API key from Tavily](https://tavily.com)
-  - Sign up for free account
-  - Copy your API key from dashboard
+| Key | Where to get it |
+|-----|-----------------|
+| `GITHUB_TOKEN` | [GitHub → Settings → Developer Settings → Personal Access Tokens](https://github.com/settings/tokens). Enable GitHub Models access. |
+| `TAVILY_API_KEY` | [tavily.com](https://tavily.com) — sign up and copy the API key from the dashboard. |
 
 ### 5. Run the Application
 
@@ -208,149 +211,90 @@ TAVILY_API_KEY=your_tavily_api_key_here
 streamlit run app.py
 ```
 
-The app will open at: `http://localhost:8501`
+Opens at **http://localhost:8501**.
 
 ---
 
 ## 📖 Usage
 
-### Basic Usage
-
-1. **Enter a Research Topic**
-   - Example: "AI in Healthcare", "Quantum Computing", "Blockchain Applications"
-
+1. **Enter a research topic** — e.g. _"Latest advances in CRISPR gene therapy"_
 2. **Click "Generate Report"**
-   - The system will run through the entire pipeline
+3. **Wait** — the pipeline searches, reads, writes, critiques, and optionally iterates
+4. **View results**:
+   - 📄 **Final Report** — structured with Introduction, Key Findings, Conclusion, Sources
+   - 🧪 **Critic Feedback** — score, strengths, weaknesses, verdict
 
-3. **View Results**
-   - **Final Report**: AI-generated comprehensive research
-   - **Critic Feedback**: Quality assessment with score
+### Example Walk-Through
 
-### Example Workflow
+```
+Topic: "Latest advances in CRISPR gene therapy"
 
-**Input**: "Latest advances in CRISPR gene therapy"
-
-**Process**:
-1. Search: Finds 5 recent articles about CRISPR
-2. Read: Extracts content from top result
-3. Write: Generates comprehensive report (1st attempt)
-4. Critic: Scores report (e.g., 5/10)
-5. Iterate: Since 5 < 7, retry with improved prompt
-6. Write: Generates improved report (2nd attempt)
-7. Critic: Scores report (e.g., 8/10)
-8. End: Score ≥ 7, pipeline completes
-
-**Output**: Final high-quality report with source attribution
+ ► Search Node    → 5 results from Tavily (titles, URLs, snippets)
+ ► Reader Node    → scrapes first URL → 3 000 chars of clean text
+ ► Writer Node    → GPT-4o-mini generates structured report (attempt 1)
+ ► Critic Node    → Score: 5/10  →  "needs more depth"
+   ↓ conditional: 5 < 7 AND retry_count(0) < 2  →  RETRY
+ ► Increment      → retry_count = 1
+ ► Writer Node    → GPT-4o-mini generates improved report (attempt 2)
+ ► Critic Node    → Score: 8/10  →  "solid research"
+   ↓ conditional: 8 ≥ 7  →  END
+ ✅ Final report displayed in Streamlit
+```
 
 ---
 
 ## 🔧 Configuration
 
-### Modify Retry Behavior
+All thresholds and tunables live in the source files and are easy to adjust:
 
-Edit `graph_pipeline.py`:
-
-```python
-def should_retry(state: ResearchState):
-    retry_count = state.get("retry_count", 0)
-    
-    if retry_count >= 2:  # ← Change max retries here
-        return "end"
-    
-    # ... rest of code
-```
-
-### Change Quality Threshold
-
-Edit `graph_pipeline.py`:
-
-```python
-if score < 7:  # ← Change score threshold here
-    return "retry"
-```
-
-### Adjust Search Results Count
-
-Edit `tools.py`:
-
-```python
-results = tavily.search(query=query, max_results=5)  # ← Change here
-```
-
-### Modify Report Structure
-
-Edit `agents.py`, in `writer_chain_fn()`:
-
-```python
-Structure:
-- Introduction
-- Key Findings
-- Conclusion
-- Sources
-# ← Add more sections as needed
-```
-
----
-
-## 📊 State Management
-
-The system uses a **TypedDict-based state** for tracking:
-
-```python
-class ResearchState(TypedDict, total=False):
-    topic: str           # Original research topic
-    search: str          # Search results from Tavily
-    reader: str          # Scraped content from URL
-    writer: str          # Generated research report
-    critic: str          # Critic feedback with score
-    retry_count: int     # Number of retry attempts
-```
+| What | File | Line | Default |
+|------|------|------|---------|
+| Max retries | `graph_pipeline.py` | `if retry_count >= 2` | **2** |
+| Quality threshold | `graph_pipeline.py` | `if score < 7` | **7** |
+| Search results count | `tools.py` | `max_results=5` | **5** |
+| Scrape char limit | `tools.py` | `[:3000]` | **3 000** |
+| Scrape timeout | `tools.py` | `timeout=8` | **8 s** |
+| LLM model | `agents.py` | `"model": "gpt-4o-mini"` | **gpt-4o-mini** |
+| Report structure | `agents.py` | `writer_chain_fn()` prompt | Intro / Key Findings / Conclusion / Sources |
 
 ---
 
 ## 🛠️ API Integrations
 
-### 1. Tavily Search API
-- **Purpose**: Web search for current information
-- **Rate Limit**: Depends on plan (free tier available)
-- **Response**: Top 5 results with titles, URLs, snippets
+### Tavily Search API (`tools.py`)
 
-### 2. GitHub Models (gpt-4o-mini)
-- **Purpose**: Report generation and critique
-- **Model**: gpt-4o-mini (fast, affordable)
-- **Endpoint**: Azure-hosted via `models.inference.ai.azure.com`
-- **Cost**: Free tier available
+- **Purpose**: Real-time web search
+- **Usage**: `web_search(query)` → top 5 results (title, URL, snippet)
+- **Rate Limit**: Depends on plan (free tier available)
+
+### GitHub Models — GPT-4o-mini (`agents.py`)
+
+- **Purpose**: Report generation (Writer) and quality evaluation (Critic)
+- **Endpoint**: `https://models.inference.ai.azure.com/chat/completions`
+- **Auth**: `Authorization: Bearer $GITHUB_TOKEN`
+- **Cost**: Free tier available via GitHub Models
 
 ---
 
 ## ⚠️ Error Handling
 
-The system includes robust error handling:
-
-- **Missing API Keys**: Validates at startup
-- **Network Errors**: Catches request timeouts (8 sec limit on scraping)
-- **Parse Errors**: Gracefully handles malformed HTML
-- **API Failures**: Returns error messages instead of crashing
-- **Score Parsing**: Handles critic response format variations
+| Scenario | How it's handled |
+|----------|-----------------|
+| API returns no `choices` | `call_github_model()` returns `"Error: {response}"` instead of crashing |
+| No URL found in search results | `run_reader()` returns `"No valid URL found."` |
+| Scrape fails (timeout / anti-bot) | `scrape_url()` catches all exceptions and returns a message |
+| Critic score can't be parsed | `should_retry()` catches `Exception` and routes to `END` |
+| Missing API keys at runtime | Requests will fail with a clear HTTP error |
 
 ---
 
 ## 📈 Performance Tips
 
-1. **Faster Results**
-   - Reduce `max_results` in `tools.py` from 5 to 3
-   - Lower quality threshold from 7 to 6
-   - Reduce max retries from 2 to 1
-
-2. **Better Quality**
-   - Increase `max_results` from 5 to 10
-   - Raise quality threshold from 7 to 8
-   - Increase max retries from 2 to 3
-
-3. **Cost Optimization**
-   - Use GitHub Models (cheaper than OpenAI)
-   - Cache results in session state (already done in Streamlit)
-   - Reduce scrape character limit from 3000 to 2000
+| Goal | Adjustment |
+|------|------------|
+| **Faster** | Reduce `max_results` to 3, lower threshold to 6, reduce max retries to 1 |
+| **Higher Quality** | Increase `max_results` to 10, raise threshold to 8, increase retries to 3 |
+| **Lower Cost** | Reduce scrape limit from 3 000 to 2 000, lower retries |
 
 ---
 
@@ -358,117 +302,50 @@ The system includes robust error handling:
 
 | Issue | Solution |
 |-------|----------|
-| `ImportError: cannot import 'create_tool_calling_agent'` | Update langchain: `pip install --upgrade langchain langchain-core` |
-| `GITHUB_TOKEN not found` | Check `.env` file exists and `GITHUB_TOKEN` is set |
-| `TAVILY_API_KEY not found` | Check `.env` file exists and `TAVILY_API_KEY` is set |
-| "Could not scrape URL" | Website may have anti-scraping measures; system handles gracefully |
-| Streamlit not opening | Ensure port 8501 is free; try `streamlit run app.py --server.port 8502` |
+| `ImportError` for LangChain modules | `pip install --upgrade langchain langchain-core langgraph` |
+| `GITHUB_TOKEN` / `TAVILY_API_KEY` not found | Ensure `.env` file exists in the project root with both keys set |
+| `"Could not scrape URL"` | Target site may block automated requests — system handles gracefully |
+| Streamlit won't open | Check port 8501 is free; try `streamlit run app.py --server.port 8502` |
 | Slow response times | Check internet connection; APIs may be rate-limited |
-
----
-
-## 📝 Example Reports
-
-### Topic: "Artificial Intelligence in Healthcare"
-
-**Generated Report Structure**:
-```
-INTRODUCTION
-- Overview of AI adoption in healthcare
-- Current state of technology
-
-KEY FINDINGS
-- Diagnostic AI accuracy rates
-- Patient outcome improvements
-- Cost reduction statistics
-- Regulatory challenges
-
-CONCLUSION
-- Future prospects
-- Recommended next steps
-
-SOURCES
-- [Link to source 1]
-- [Link to source 2]
-- ...
-```
-
-**Critic Feedback**:
-```
-Score: 8/10
-
-Strengths:
-✓ Well-researched with current data
-✓ Clear structure and flow
-✓ Balanced perspective
-
-Weaknesses:
-✗ Could include more case studies
-✗ Limited discussion on ethics
-
-Verdict: High-quality report ready for publication
-```
 
 ---
 
 ## 🔐 Security Best Practices
 
-1. **Never commit `.env` file** - Add to `.gitignore`
-2. **Use token with minimal permissions** - Don't use admin tokens
-3. **Rotate API keys regularly** - Change keys periodically
-4. **Monitor API usage** - Check GitHub/Tavily dashboards
-5. **Validate user input** - Already implemented in Streamlit
+1. **Never commit `.env`** — it is listed in `.gitignore`
+2. **Use minimal-scope tokens** — don't use admin/PAT tokens with broad permissions
+3. **Rotate API keys regularly**
+4. **Monitor usage** on the GitHub and Tavily dashboards
 
 ---
 
 ## 🚀 Future Enhancements
 
 - [ ] Multi-language support
-- [ ] Save reports to database
-- [ ] Export to PDF/DOCX
+- [ ] Save reports to a database
+- [ ] Export to PDF / DOCX
 - [ ] Custom report templates
 - [ ] Historical report tracking
 - [ ] Batch research requests
 - [ ] Report comparison tool
-- [ ] Team collaboration features
-- [ ] Webhook integrations
 - [ ] Advanced analytics dashboard
 
 ---
 
 ## 📄 License
 
-MIT License - See LICENSE file for details
+MIT License — see `LICENSE` file for details.
 
 ---
 
 ## 🤝 Contributing
 
-Contributions welcome! Please:
-
 1. Fork the repository
 2. Create a feature branch (`git checkout -b feature/amazing-feature`)
 3. Commit changes (`git commit -m 'Add amazing feature'`)
 4. Push to branch (`git push origin feature/amazing-feature`)
-5. Open Pull Request
+5. Open a Pull Request
 
 ---
 
-## 💬 Support
-
-For questions or issues:
-- Open an issue on GitHub
-- Check existing documentation
-- Review error messages carefully
-
----
-
-## 📞 Contact
-
-- **Project**: Multi-Agent Research System
-- **Status**: Active Development
-- **Last Updated**: April 2026
-
----
-
-**Built with ❤️ using LangGraph + LangChain + Streamlit**
+**Built with ❤️ using LangGraph · LangChain · Streamlit**
