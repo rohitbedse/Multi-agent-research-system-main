@@ -1,0 +1,23 @@
+# Core LLM + LangChain ecosystem
+langchain
+langchain-core
+langchain-openai
+
+# 🔥 LangGraph (main upgrade)
+langgraph
+
+# UI
+streamlit
+
+# Tools & utilities
+requests
+beautifulsoup4
+
+# Search API
+tavily-python
+
+# Env management
+python-dotenv
+
+# Optional (nice for logging / debug)
+rich
