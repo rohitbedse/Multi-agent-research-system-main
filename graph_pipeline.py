@@ -1,3 +1,4 @@
+import re
 from langgraph.graph import StateGraph, END
 from typing import TypedDict
 from agents import run_search, run_reader, writer_chain_fn, critic_chain_fn
@@ -27,53 +28,36 @@ def reader_node(state: ResearchState):
 
 
 def writer_node(state: ResearchState):
-    retry_count = state.get("retry_count", 0)
+    research = f"SEARCH:\n{state['search']}\n\nDETAIL:\n{state['reader']}\n"
 
-    combined = f"""
-SEARCH:
-{state['search']}
-
-DETAIL:
-{state['reader']}
-"""
-
-    report = writer_chain_fn(state["topic"], combined)
-
-    return {
-        "writer": report,
-        "retry_count": retry_count
-    }
+    report = writer_chain_fn(
+        state["topic"],
+        research,
+        state.get("writer", ""),
+        state.get("critic", ""),
+    )
+    return {"writer": report}
 
 
 def critic_node(state: ResearchState):
-    feedback = critic_chain_fn(state["writer"])
-
-    return {
-        "critic": feedback
-    }
+    research = state["search"] + "\n" + state["reader"]
+    return {"critic": critic_chain_fn(state["writer"], research)}
 
 
 # ── RETRY LOGIC ──
 def should_retry(state: ResearchState):
-    retry_count = state.get("retry_count", 0)
-
-    if retry_count >= 2:
+    if state.get("retry_count", 0) >= 2:
         return "end"
 
-    try:
-        critic_text = state.get("critic", "")
+    match = re.search(
+        r"score\W*(\d+(?:\.\d+)?)[\s*]*(?:/|out of)\s*10",
+        state.get("critic", ""),
+        re.IGNORECASE,
+    )
 
-        if "Score:" not in critic_text:
-            return "end"
-
-        score = int(critic_text.split("Score:")[1].split("/")[0].strip())
-
-        if score < 7:
-            return "retry"
-        return "end"
-
-    except Exception:
-        return "end"
+    if match and float(match.group(1)) < 7:
+        return "retry"
+    return "end"
 
 
 def increment_retry(state: ResearchState):

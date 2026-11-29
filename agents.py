@@ -1,31 +1,24 @@
+import re
 import requests
-import os
 from dotenv import load_dotenv
 from tools import web_search, scrape_url
 
 load_dotenv()
 
-# ── GitHub Model Call ──
+# ── Local Ollama Call ──
 def call_github_model(prompt):
-    url = "https://models.inference.ai.azure.com/chat/completions"
-
-    headers = {
-        "Authorization": f"Bearer {os.getenv('GITHUB_TOKEN')}",
-        "Content-Type": "application/json"
-    }
-
-    data = {
-        "model": "gpt-4o-mini",
-        "messages": [{"role": "user", "content": prompt}]
-    }
-
-    response = requests.post(url, headers=headers, json=data)
-    res = response.json()
-
-    if "choices" not in res:
-        return f"Error: {res}"
-
-    return res["choices"][0]["message"]["content"]
+    response = requests.post(
+        "http://localhost:11434/api/chat",
+        json={
+            "model": "llama3.2:3b",
+            "messages": [{"role": "user", "content": prompt}],
+            "stream": False,
+            "options": {"num_ctx": 8192, "temperature": 0.3},
+        },
+        timeout=600,
+    )
+    response.raise_for_status()
+    return response.json()["message"]["content"]
 
 
 # ── SEARCH ──
@@ -35,54 +28,79 @@ def run_search(topic: str):
 
 # ── READER ──
 def run_reader(search_text: str):
-    for line in search_text.split("\n"):
-        if line.startswith("URL:"):
-            url = line.replace("URL:", "").strip()
-            return scrape_url.invoke(url)
+    urls = [line.replace("URL:", "").strip()
+            for line in search_text.split("\n")
+            if line.startswith("URL:")]
 
-    return "No valid URL found."
+    pages = []
+    for url in urls[:3]:
+        text = scrape_url.invoke(url)
+        if not text.startswith("Could not scrape URL"):
+            pages.append(f"From {url}:\n{text}")
+
+    return "\n\n".join(pages) or "No page could be read."
 
 
 # ── WRITER ──
-def writer_chain_fn(topic, research):
+def writer_chain_fn(topic, research, previous="", feedback=""):
     prompt = f"""
-You are an expert research writer.
+You are a research writer. Write a detailed report on: {topic}
 
-Write a detailed research report.
-
-Topic: {topic}
+Use ONLY facts from the research below.
 
 Research:
 {research}
 
-Structure:
-- Introduction
-- Key Findings
-- Conclusion
-- Sources
+Write exactly four sections: Introduction, Key Findings,
+Limitations and Challenges, Conclusion.
+In Key Findings, use one bullet per finding, with names, numbers
+and examples from the research.
+Do not add sources, a score or a review.
 """
-    return call_github_model(prompt)
+    if feedback:
+        prompt += f"""
+Your previous draft:
+{previous}
+
+A reviewer found these problems. Fix them using only the research:
+{feedback}
+
+Return only the new report.
+"""
+    report = call_github_model(prompt)
+
+    # cut off any review or source list the model adds anyway
+    report = re.split(
+        r"(?im)^\W*(?:score|strengths|weaknesses|verdict|recommendations|sources|references)\b\W*(?:$|:|\d)",
+        report,
+    )[0].strip()
+
+    # real URLs from the search results
+    urls = re.findall(r"^URL:\s*(\S+)", research, re.MULTILINE)
+    sources = "\n".join(f"- {u}" for u in urls)
+
+    return f"{report}\n\n## Sources\n{sources}"
 
 
 # ── CRITIC ──
-def critic_chain_fn(report):
+def critic_chain_fn(report, research):
     prompt = f"""
-You are a strict research critic.
+You are a strict reviewer. Compare the report with the research.
 
-Evaluate this report:
+<research>
+{research}
+</research>
 
+<report>
 {report}
+</report>
 
-Format:
-Score: X/10
+Give 0 to 2 points for each: supported by the research, covers the topic,
+specific detail, clear structure, no repetition. Add them up.
 
-Strengths:
-- ...
-
+Reply in exactly this form and add nothing else:
+Score: N/10
 Weaknesses:
 - ...
-
-Verdict:
-...
 """
     return call_github_model(prompt)
