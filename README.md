@@ -1,179 +1,94 @@
 # 🧠 Multi-Agent Research System
 
-A **multi-agent AI research pipeline** that automates web research, content extraction, report generation, and quality-controlled iteration — built with **LangGraph**, **LangChain**, and **Streamlit**.
+A research pipeline that searches the web, reads pages, writes a report, reviews it and rewrites it if the score is low. It is built with **LangGraph**, **LangChain** tools and **Streamlit**, and uses a **local LLM through Ollama**.
 
 ---
 
 ## 🎯 Overview
 
-The system orchestrates four specialised agents through a LangGraph state machine to produce high-quality research reports on any user-supplied topic.
+| Step | Node | What it does |
+|------|------|--------------|
+| 1 | **Search** | Gets up to 5 results from the Tavily API (title, URL, first 300 characters of content) |
+| 2 | **Reader** | Scrapes the first 3 result URLs, keeping up to 3,000 characters per page. Pages that fail are skipped |
+| 3 | **Writer** | Asks `llama3.2:3b` for a report from the search results and page text |
+| 4 | **Critic** | Compares the report with the research, then returns a score out of 10 and a list of weaknesses |
+| 5 | **Retry** | If the score is **below 7**, sends the draft and critique back to the Writer, at most **2 times** |
 
-| Step | Agent | What it does |
-|------|-------|--------------|
-| 1 | **Search** | Queries the web via the Tavily API and returns the top 5 results (titles, URLs, snippets) |
-| 2 | **Reader** | Extracts the first URL from the search results and scrapes clean text (≤ 3 000 chars) |
-| 3 | **Writer** | Combines search snippets + scraped content and calls GPT-4o-mini to generate a structured research report |
-| 4 | **Critic** | Evaluates the report on a 0–10 scale, listing strengths, weaknesses, and a verdict |
-| 5 | **Retry Loop** | If the critic scores the report **< 7** _and_ fewer than **2 retries** have occurred, the pipeline loops back to the Writer for another attempt |
-
-### Key Features
-
-- ✅ **Automated End-to-End Pipeline** — from topic input to polished report
-- ✅ **Quality-Gated Iteration** — conditional retry loop ensures minimum quality
-- ✅ **Real-Time Web Search** — Tavily API for up-to-date information
-- ✅ **Smart Scraping** — BeautifulSoup extracts clean body text, stripping scripts/styles/nav/footer
-- ✅ **GitHub Models API** — uses Azure-hosted `gpt-4o-mini` (free tier available)
-- ✅ **Configurable Thresholds** — easily adjust score threshold, max retries, and search count
-- ✅ **Streamlit UI** — single-page dashboard for topic input and result viewing
+Search and Reader are fixed function calls. Only the Writer and Critic use the LLM, so one run makes between 2 and 6 model calls.
 
 ---
 
-## 🔄 Workflow Diagram
-
-The Mermaid diagram below is the **exact graph** compiled by `build_graph()` in `graph_pipeline.py`.  
-Edges are annotated to show which are **sequential** (always taken), which are **conditional** (taken only when a condition is met), and where the **iterative retry loop** lives.
+## 🔄 Workflow
 
 ```mermaid
 flowchart TD
-    START((▶ START)) -->|"entry point"| S
-
-    S["🔍 Search Node<br/><i>run_search(topic)</i>"]
-    R["📖 Reader Node<br/><i>run_reader(search)</i>"]
-    W["✍️ Writer Node<br/><i>writer_chain_fn(topic, research)</i>"]
-    C["🧪 Critic Node<br/><i>critic_chain_fn(report)</i>"]
-    INC["🔁 Increment Retry<br/><i>retry_count += 1</i>"]
-    DONE((✅ END))
-
-    S -->|"sequential edge"| R
-    R -->|"sequential edge"| W
-    W -->|"sequential edge"| C
-
-    C -- "conditional edge<br/>score < 7 AND retry_count < 2" --> INC
-    C -- "conditional edge<br/>score ≥ 7 OR retry_count ≥ 2" --> DONE
-
-    INC -->|"sequential edge<br/>(iterative loop back)"| W
-
-    style START fill:#10b981,stroke:#059669,color:#fff
-    style DONE  fill:#ef4444,stroke:#dc2626,color:#fff
-    style S     fill:#3b82f6,stroke:#2563eb,color:#fff
-    style R     fill:#8b5cf6,stroke:#7c3aed,color:#fff
-    style W     fill:#f59e0b,stroke:#d97706,color:#fff
-    style C     fill:#ec4899,stroke:#db2777,color:#fff
-    style INC   fill:#6366f1,stroke:#4f46e5,color:#fff
+    START((START)) --> S["Search"]
+    S --> R["Reader"]
+    R --> W["Writer"]
+    W --> C["Critic"]
+    C -- "score < 7 and retries < 2" --> INC["Increment retry"]
+    C -- "otherwise" --> DONE((END))
+    INC --> W
 ```
 
-### Edge Legend
+`should_retry()` in `graph_pipeline.py` ends the run when:
 
-| Edge Type | Meaning | Example |
-|-----------|---------|---------|
-| **Sequential** | Always taken — `add_edge(A, B)` | `search → reader → writer → critic` |
-| **Conditional** | Taken only when a predicate is satisfied — `add_conditional_edges()` | Critic → Increment Retry _or_ END |
-| **Iterative Loop** | A sequential edge that points _backward_ in the graph, creating a cycle | `increment_retry → writer` (retry loop) |
+- 2 retries have already happened, or
+- the score is 7 or higher, or
+- no score can be found in the critic's reply.
 
-> **How the retry loop works:** After the Critic scores the report, `should_retry()` checks two conditions:
-> 1. `retry_count < 2` — has the pipeline retried fewer than 2 times?
-> 2. `score < 7` — did the Critic score the report below 7?
->
-> If **both** are true → route to `increment_retry` → loop back to `writer`.  
-> Otherwise → route to `END`.
+The report shown is always the **latest** draft, even if an earlier one scored higher.
 
 ---
 
-## 🏗️ Architecture
+## 📊 State
 
-### System Components
-
-```
-┌──────────────────────────────────────────────────────┐
-│           STREAMLIT UI  (app.py)                     │
-│  ┌────────────────────────────────────────────────┐  │
-│  │ text_input  ➜  "Generate Report" button        │  │
-│  └───────────────────────┬────────────────────────┘  │
-│                          │                           │
-├──────────────────────────▼───────────────────────────┤
-│       LANGGRAPH STATE MACHINE  (graph_pipeline.py)   │
-│                                                      │
-│  ResearchState {topic, search, reader, writer,       │
-│                 critic, retry_count}                  │
-│                                                      │
-│  Nodes: search → reader → writer → critic            │
-│         ↑                              │             │
-│         └── increment_retry ◄──────────┘  (if retry) │
-│                                                      │
-├──────────────────────────────────────────────────────┤
-│       AGENTS  (agents.py)                            │
-│  ┌────────────┐ ┌──────────────┐ ┌───────────────┐  │
-│  │ run_search │ │ run_reader   │ │ writer_chain  │  │
-│  │  (Tavily)  │ │ (scrape_url) │ │   _fn (LLM)  │  │
-│  └────────────┘ └──────────────┘ └───────────────┘  │
-│                   ┌───────────────┐                  │
-│                   │ critic_chain  │                  │
-│                   │   _fn (LLM)   │                  │
-│                   └───────────────┘                  │
-├──────────────────────────────────────────────────────┤
-│       TOOLS  (tools.py)                              │
-│  @tool web_search  — Tavily API (5 results)          │
-│  @tool scrape_url  — GET + BeautifulSoup (3k chars)  │
-├──────────────────────────────────────────────────────┤
-│       EXTERNAL SERVICES                              │
-│  • Tavily Search API        (web search)             │
-│  • GitHub Models / Azure    (gpt-4o-mini inference)  │
-└──────────────────────────────────────────────────────┘
-```
-
-### File Structure
-
-```
-Multi-agent-research-system/
-│
-├── app.py                # Streamlit UI — topic input, report & feedback display
-├── graph_pipeline.py     # LangGraph state machine — nodes, edges, conditional retry
-├── agents.py             # Agent functions — search, read, write, critique + LLM call
-├── tools.py              # LangChain @tool functions — web_search, scrape_url
-├── requirements.txt      # Python dependencies
-├── .env                  # API keys (GITHUB_TOKEN, TAVILY_API_KEY)  ← git-ignored
-├── .gitignore
-└── README.md             # ← you are here
-```
-
----
-
-## 📊 State Management
-
-The entire pipeline shares a single `ResearchState` dictionary that flows through every node:
+All nodes share one `ResearchState` dictionary. Each node returns only the keys it updates.
 
 ```python
 class ResearchState(TypedDict, total=False):
-    topic: str          # Original research topic entered by user
-    search: str         # Tavily search results (titles + URLs + snippets)
-    reader: str         # Scraped web-page text (≤ 3 000 chars)
-    writer: str         # Generated research report
-    critic: str         # Critic feedback including Score: X/10
-    retry_count: int    # Number of writer→critic retries completed
+    topic: str          # topic entered by the user
+    search: str         # search results: titles, URLs, snippets
+    reader: str         # text scraped from up to 3 pages
+    writer: str         # latest report
+    critic: str         # latest score and weaknesses
+    retry_count: int    # retries so far
 ```
-
-Each node returns **only the keys it updates**; untouched keys carry forward automatically.
 
 ---
 
-## 🚀 Setup & Installation
+## 🗂️ File Structure
+
+```
+├── app.py              # Streamlit UI
+├── graph_pipeline.py   # LangGraph nodes, edges and retry rule
+├── agents.py           # search, reader, writer, critic and the Ollama call
+├── tools.py            # web_search and scrape_url tools
+├── requirements.txt    # Python dependencies
+├── .gitignore
+└── README.md
+```
+
+---
+
+## 🚀 Setup
 
 ### Prerequisites
 
 | Requirement | Notes |
 |-------------|-------|
-| Python 3.9+ | Tested on 3.10 / 3.11 |
-| GitHub Personal Access Token | For GitHub Models API (Azure endpoint) |
-| Tavily API Key | Free tier available at [tavily.com](https://tavily.com) |
+| Python 3.10 or newer | |
+| [Ollama](https://ollama.com) | Runs the model on your machine |
+| Tavily API key | From [tavily.com](https://tavily.com) |
 
-### 1. Clone the Repository
+### 1. Clone the repository
 
 ```bash
-git clone https://github.com/yourusername/Multi-agent-research-system.git
-cd Multi-agent-research-system
+git clone https://github.com/rohitbedse/Multi-agent-research-system-main.git
+cd Multi-agent-research-system-main
 ```
 
-### 2. Create & Activate Virtual Environment
+### 2. Create and activate a virtual environment
 
 ```bash
 python -m venv myenv
@@ -185,167 +100,114 @@ myenv\Scripts\activate
 source myenv/bin/activate
 ```
 
-### 3. Install Dependencies
+### 3. Install dependencies
 
 ```bash
 pip install -r requirements.txt
 ```
 
-### 4. Configure API Keys
+### 4. Download the model
+
+```bash
+ollama pull llama3.2:3b
+```
+
+### 5. Add your search key
 
 Create a `.env` file in the project root:
 
 ```env
-GITHUB_TOKEN=your_github_personal_access_token
 TAVILY_API_KEY=your_tavily_api_key
 ```
 
-| Key | Where to get it |
-|-----|-----------------|
-| `GITHUB_TOKEN` | [GitHub → Settings → Developer Settings → Personal Access Tokens](https://github.com/settings/tokens). Enable GitHub Models access. |
-| `TAVILY_API_KEY` | [tavily.com](https://tavily.com) — sign up and copy the API key from the dashboard. |
+### 6. Run
 
-### 5. Run the Application
+Make sure Ollama is running (open the app, or run `ollama serve`), then:
 
 ```bash
 streamlit run app.py
 ```
 
-Opens at **http://localhost:8501**.
+The app opens at **http://localhost:8501**. Enter a topic and click **Generate Report**.
 
 ---
 
-## 📖 Usage
+## 📄 Output
 
-1. **Enter a research topic** — e.g. _"Latest advances in CRISPR gene therapy"_
-2. **Click "Generate Report"**
-3. **Wait** — the pipeline searches, reads, writes, critiques, and optionally iterates
-4. **View results**:
-   - 📄 **Final Report** — structured with Introduction, Key Findings, Conclusion, Sources
-   - 🧪 **Critic Feedback** — score, strengths, weaknesses, verdict
+- **Final Report:** the writer is asked for Introduction, Key Findings, Limitations and Challenges, and Conclusion.
+- **Sources:** added by code from the search result URLs. It lists all results, including pages that were not scraped.
+- **Critic Feedback:** `Score: N/10` followed by weaknesses.
 
-### Example Walk-Through
+The model may not always follow the requested format.
 
-```
-Topic: "Latest advances in CRISPR gene therapy"
-
- ► Search Node    → 5 results from Tavily (titles, URLs, snippets)
- ► Reader Node    → scrapes first URL → 3 000 chars of clean text
- ► Writer Node    → GPT-4o-mini generates structured report (attempt 1)
- ► Critic Node    → Score: 5/10  →  "needs more depth"
-   ↓ conditional: 5 < 7 AND retry_count(0) < 2  →  RETRY
- ► Increment      → retry_count = 1
- ► Writer Node    → GPT-4o-mini generates improved report (attempt 2)
- ► Critic Node    → Score: 8/10  →  "solid research"
-   ↓ conditional: 8 ≥ 7  →  END
- ✅ Final report displayed in Streamlit
-```
+To keep review text out of the report, the code cuts the model's reply at the first line that starts like a score, strengths, weaknesses, verdict, recommendations, sources or references section.
 
 ---
 
 ## 🔧 Configuration
 
-All thresholds and tunables live in the source files and are easy to adjust:
+| Setting | File | Where | Default |
+|---------|------|-------|---------|
+| Model | `agents.py` | `"model"` | `llama3.2:3b` |
+| Context window | `agents.py` | `num_ctx` | 8192 |
+| Temperature | `agents.py` | `temperature` | 0.3 |
+| Model timeout | `agents.py` | `timeout=600` | 600 s |
+| Pages scraped | `agents.py` | `urls[:3]` | 3 |
+| Search results | `tools.py` | `max_results=5` | 5 |
+| Characters per page | `tools.py` | `[:3000]` | 3,000 |
+| Scrape timeout | `tools.py` | `timeout=8` | 8 s |
+| Score threshold | `graph_pipeline.py` | `< 7` | 7 |
+| Maximum retries | `graph_pipeline.py` | `>= 2` | 2 |
 
-| What | File | Line | Default |
-|------|------|------|---------|
-| Max retries | `graph_pipeline.py` | `if retry_count >= 2` | **2** |
-| Quality threshold | `graph_pipeline.py` | `if score < 7` | **7** |
-| Search results count | `tools.py` | `max_results=5` | **5** |
-| Scrape char limit | `tools.py` | `[:3000]` | **3 000** |
-| Scrape timeout | `tools.py` | `timeout=8` | **8 s** |
-| LLM model | `agents.py` | `"model": "gpt-4o-mini"` | **gpt-4o-mini** |
-| Report structure | `agents.py` | `writer_chain_fn()` prompt | Intro / Key Findings / Conclusion / Sources |
-
----
-
-## 🛠️ API Integrations
-
-### Tavily Search API (`tools.py`)
-
-- **Purpose**: Real-time web search
-- **Usage**: `web_search(query)` → top 5 results (title, URL, snippet)
-- **Rate Limit**: Depends on plan (free tier available)
-
-### GitHub Models — GPT-4o-mini (`agents.py`)
-
-- **Purpose**: Report generation (Writer) and quality evaluation (Critic)
-- **Endpoint**: `https://models.inference.ai.azure.com/chat/completions`
-- **Auth**: `Authorization: Bearer $GITHUB_TOKEN`
-- **Cost**: Free tier available via GitHub Models
+The function that calls Ollama is still named `call_github_model` from an earlier version.
 
 ---
 
 ## ⚠️ Error Handling
 
-| Scenario | How it's handled |
-|----------|-----------------|
-| API returns no `choices` | `call_github_model()` returns `"Error: {response}"` instead of crashing |
-| No URL found in search results | `run_reader()` returns `"No valid URL found."` |
-| Scrape fails (timeout / anti-bot) | `scrape_url()` catches all exceptions and returns a message |
-| Critic score can't be parsed | `should_retry()` catches `Exception` and routes to `END` |
-| Missing API keys at runtime | Requests will fail with a clear HTTP error |
-
----
-
-## 📈 Performance Tips
-
-| Goal | Adjustment |
-|------|------------|
-| **Faster** | Reduce `max_results` to 3, lower threshold to 6, reduce max retries to 1 |
-| **Higher Quality** | Increase `max_results` to 10, raise threshold to 8, increase retries to 3 |
-| **Lower Cost** | Reduce scrape limit from 3 000 to 2 000, lower retries |
+| Situation | Behaviour |
+|-----------|-----------|
+| Ollama is not running, times out or returns an HTTP error | The run stops with an error |
+| A page fails to load or returns an HTTP error | The page is skipped |
+| No page can be read | The Reader returns `No page could be read.` and the Writer still gets the search snippets |
+| No score found in the critic's reply | The run ends without a retry |
+| Tavily request fails | Not handled; the run stops with an error |
 
 ---
 
 ## 🐛 Troubleshooting
 
-| Issue | Solution |
-|-------|----------|
-| `ImportError` for LangChain modules | `pip install --upgrade langchain langchain-core langgraph` |
-| `GITHUB_TOKEN` / `TAVILY_API_KEY` not found | Ensure `.env` file exists in the project root with both keys set |
-| `"Could not scrape URL"` | Target site may block automated requests — system handles gracefully |
-| Streamlit won't open | Check port 8501 is free; try `streamlit run app.py --server.port 8502` |
-| Slow response times | Check internet connection; APIs may be rate-limited |
+| Problem | Fix |
+|---------|-----|
+| Connection refused on port 11434 | Start Ollama |
+| Model not found | Run `ollama pull llama3.2:3b` |
+| Slow or out of memory | Set `num_ctx` to 4096 and scrape fewer pages |
+| Search fails | Check `TAVILY_API_KEY` in `.env` |
+| Port 8501 is busy | `streamlit run app.py --server.port 8502` |
 
 ---
 
-## 🔐 Security Best Practices
+## 🔍 Known Limitations
 
-1. **Never commit `.env`** — it is listed in `.gitignore`
-2. **Use minimal-scope tokens** — don't use admin/PAT tokens with broad permissions
-3. **Rotate API keys regularly**
-4. **Monitor usage** on the GitHub and Tavily dashboards
+- A 3B model can state unsupported facts and may score its own work generously. Check important claims against the sources.
+- Page text can include menus and other clutter, which uses up the character limit.
+- Scraped text goes straight into the prompt, so instructions hidden in a web page could affect the output.
 
 ---
 
-## 🚀 Future Enhancements
+## 🚀 Future Improvements
 
-- [ ] Multi-language support
-- [ ] Save reports to a database
-- [ ] Export to PDF / DOCX
-- [ ] Custom report templates
-- [ ] Historical report tracking
-- [ ] Batch research requests
-- [ ] Report comparison tool
-- [ ] Advanced analytics dashboard
+- [ ] Cleaner article text extraction
+- [ ] Keep the highest-scoring draft
+- [ ] Show progress for each step in the UI
+- [ ] Export to PDF or DOCX
 
 ---
 
 ## 📄 License
 
-MIT License — see `LICENSE` file for details.
+MIT License
 
 ---
 
-## 🤝 Contributing
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit changes (`git commit -m 'Add amazing feature'`)
-4. Push to branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
----
-
-**Built with ❤️ using LangGraph · LangChain · Streamlit**
+**Built with LangGraph · LangChain · Streamlit · Ollama**
